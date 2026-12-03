@@ -1,0 +1,11 @@
+@echo off
+setlocal
+set "CSC=C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+if not exist "%CSC%" (
+    echo Could not find .NET Framework 4.x csc.exe at %CSC%
+    exit /b 1
+)
+if not exist "dist" mkdir "dist"
+"%CSC%" /nologo /target:winexe /optimize+ /platform:anycpu /out:"dist\MchoseBatteryTray.exe" /reference:System.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll src\Program.cs src\HidBatteryReader.cs src\TrayIconRenderer.cs src\TrayApplicationContext.cs
+if errorlevel 1 exit /b 1
+echo Built dist\MchoseBatteryTray.exe successfully.
