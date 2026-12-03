@@ -12,7 +12,7 @@ namespace MchoseBatteryTraySetup
     {
         private const string AppName = "MchoseBatteryTray";
         private const string DisplayName = "MCHOSE Battery Tray";
-        private const string AppVersion = "1.0.0";
+        private const string AppVersion = "1.0.1";
         private const string Publisher = "Avishek Adhikari";
         private const string QuitEventName = @"Local\MchoseBatteryTray_Quit";
         private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -28,14 +28,25 @@ namespace MchoseBatteryTraySetup
             bool autoStartArg = HasArg(args, "--autostart");
             bool noLaunch = HasArg(args, "--nolaunch");
 
+            string installDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                @"Programs\" + AppName);
+            string targetExe = Path.Combine(installDir, AppName + ".exe");
+            bool isUpgrade = File.Exists(targetExe);
+
             bool enableAutoStart = autoStartArg;
 
             if (!silent)
             {
+                string promptText = isUpgrade
+                    ? "Update " + DisplayName + " to v" + AppVersion + "?\n\n" +
+                      "Your existing settings and Windows startup preference will be preserved."
+                    : "Install " + DisplayName + " v" + AppVersion + "?\n\n" +
+                      "This installs a lightweight taskbar battery monitor for the MCHOSE G3 V2 Pro to your user profile (no admin rights required) and registers it in Windows Installed Apps for easy removal.";
+
                 DialogResult installChoice = MessageBox.Show(
-                    "Install " + DisplayName + " v" + AppVersion + "?\n\n" +
-                    "This installs a lightweight taskbar battery monitor for the MCHOSE G3 V2 Pro to your user profile (no admin rights required) and registers it in Windows Installed Apps for easy removal.",
-                    "Install " + DisplayName,
+                    promptText,
+                    (isUpgrade ? "Update " : "Install ") + DisplayName,
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Information);
 
@@ -44,7 +55,7 @@ namespace MchoseBatteryTraySetup
                     return 0;
                 }
 
-                if (!autoStartArg)
+                if (!autoStartArg && !isUpgrade)
                 {
                     DialogResult startupChoice = MessageBox.Show(
                         "Start " + DisplayName + " automatically when you sign in to Windows?",
@@ -57,10 +68,6 @@ namespace MchoseBatteryTraySetup
 
             try
             {
-                string installDir = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    @"Programs\" + AppName);
-                string targetExe = Path.Combine(installDir, AppName + ".exe");
                 string shortcutPath = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.Programs),
                     AppName + ".lnk");
@@ -96,8 +103,8 @@ namespace MchoseBatteryTraySetup
                 if (!silent)
                 {
                     MessageBox.Show(
-                        DisplayName + " is now installed and running in your taskbar notification area.\n\nYou can uninstall it anytime from Windows Settings > Apps > Installed apps.",
-                        "Installation Complete",
+                        DisplayName + " v" + AppVersion + " is now " + (isUpgrade ? "updated" : "installed") + " and running in your taskbar notification area.\n\nYou can uninstall it anytime from Windows Settings > Apps > Installed apps.",
+                        (isUpgrade ? "Update" : "Installation") + " Complete",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Information);
                 }

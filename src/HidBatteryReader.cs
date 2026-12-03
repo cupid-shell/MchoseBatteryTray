@@ -253,7 +253,7 @@ namespace MchoseBatteryTray
                             InputLen = caps.InputReportByteLength,
                             OutputLen = caps.OutputReportByteLength,
                             ProductName = prodName,
-                            IsWired = attr.ProductID == PidG3V2Wired
+                            IsWired = attr.ProductID != PidG3V2Wireless
                         });
                     }
                 }
@@ -266,8 +266,8 @@ namespace MchoseBatteryTray
             // Prefer wired connection first (e.g. while charging alongside 2.4G dongle), then 2.4G wireless.
             list.Sort((a, b) =>
             {
-                int scoreA = a.ProductId == PidG3V2Wired ? 0 : (a.ProductId == PidG3V2Wireless ? 1 : 2);
-                int scoreB = b.ProductId == PidG3V2Wired ? 0 : (b.ProductId == PidG3V2Wireless ? 1 : 2);
+                int scoreA = a.ProductId == PidG3V2Wired ? 0 : (a.ProductId != PidG3V2Wireless ? 1 : 2);
+                int scoreB = b.ProductId == PidG3V2Wired ? 0 : (b.ProductId != PidG3V2Wireless ? 1 : 2);
                 return scoreA.CompareTo(scoreB);
             });
 

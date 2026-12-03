@@ -12,13 +12,14 @@ Lightweight native Windows taskbar battery indicator for the **MCHOSE G3 V2 Pro*
   - Live status line (e.g. `MCHOSE G3 V2 Pro: 85% (2.4GHz)`)
   - Left-click tray icon or click **Refresh Now** for an immediate update
   - Configurable **Poll Interval** (`15s`, `30s`, `60s`, `2m`)
+  - **Smooth Discharge Readings** toggle (prevents 1–2% voltage-sag bouncing while unplugged)
   - **Low Battery Alert (15%)** toast notification toggle
   - **Start with Windows** toggle
 
-## Install
+## Install / Update
 
 1. Download **`MchoseBatteryTray-Setup.exe`** from the [**Releases**](https://github.com/cupid-shell/MchoseBatteryTray/releases/latest) page.
-2. Double-click **`MchoseBatteryTray-Setup.exe`** to install (no administrator rights required).
+2. Double-click **`MchoseBatteryTray-Setup.exe`** to install or update in place (no uninstall needed, no administrator rights required).
    - Installs to `%LocalAppData%\Programs\MchoseBatteryTray\MchoseBatteryTray.exe`
    - Adds a **Start Menu** shortcut (`MchoseBatteryTray`)
    - Registers **MCHOSE Battery Tray** in **Windows Settings -> Apps -> Installed apps**

@@ -24,6 +24,7 @@ namespace MchoseBatteryTray
         private readonly SynchronizationContext _uiContext;
 
         private readonly ToolStripMenuItem _statusMenuItem;
+        private readonly ToolStripMenuItem _smoothingMenuItem;
         private readonly ToolStripMenuItem _lowAlertMenuItem;
         private readonly ToolStripMenuItem _startupMenuItem;
         private readonly ToolStripMenuItem _interval15Item;
@@ -33,10 +34,12 @@ namespace MchoseBatteryTray
 
         private BatteryReading _lastReading;
         private int? _lastKnownPercent;
+        private int? _smoothedDischargePercent;
         private Icon _currentIcon;
         private bool _lowAlertShownForCurrentDischarge;
         private int _pollIntervalSeconds = 60;
         private bool _lowBatteryAlertEnabled = true;
+        private bool _dischargeSmoothingEnabled = true;
         private int _isRefreshing;
 
         public TrayApplicationContext()
@@ -57,6 +60,11 @@ namespace MchoseBatteryTray
                 _interval15Item, _interval30Item, _interval60Item, _interval120Item
             });
 
+            _smoothingMenuItem = new ToolStripMenuItem("Smooth Discharge Readings", null, ToggleDischargeSmoothing)
+            {
+                Checked = _dischargeSmoothingEnabled
+            };
+
             _lowAlertMenuItem = new ToolStripMenuItem("Low Battery Alert (15%)", null, ToggleLowBatteryAlert)
             {
                 Checked = _lowBatteryAlertEnabled
@@ -76,6 +84,7 @@ namespace MchoseBatteryTray
                 new ToolStripSeparator(),
                 refreshItem,
                 intervalMenu,
+                _smoothingMenuItem,
                 _lowAlertMenuItem,
                 _startupMenuItem,
                 new ToolStripSeparator(),
@@ -147,7 +156,7 @@ namespace MchoseBatteryTray
 
         private void TriggerRefreshDelayed()
         {
-            Task.Delay(600).ContinueWith(_ =>
+            Task.Delay(1200).ContinueWith(_ =>
             {
                 if (_notifyIcon.Visible)
                 {
@@ -198,12 +207,30 @@ namespace MchoseBatteryTray
 
         private void ApplyReading(BatteryReading reading)
         {
-            _lastReading = reading;
             if (reading.Percent.HasValue)
             {
+                int raw = reading.Percent.Value;
+                if (reading.IsCharging || reading.State == MouseConnectionState.ConnectedWired || !_dischargeSmoothingEnabled)
+                {
+                    _smoothedDischargePercent = raw;
+                }
+                else if (reading.State == MouseConnectionState.Connected24G)
+                {
+                    // Clamp small (<= 8%) upward ADC voltage rebounds while discharging on battery,
+                    // while still allowing large increases if charged externally off-PC.
+                    if (!_smoothedDischargePercent.HasValue ||
+                        raw <= _smoothedDischargePercent.Value ||
+                        (raw - _smoothedDischargePercent.Value) > 8)
+                    {
+                        _smoothedDischargePercent = raw;
+                    }
+                    reading.Percent = _smoothedDischargePercent.Value;
+                }
+
                 _lastKnownPercent = reading.Percent.Value;
             }
 
+            _lastReading = reading;
             UpdateIconAndTooltip(reading);
 
             if (reading.IsCharging)
@@ -278,6 +305,15 @@ namespace MchoseBatteryTray
             _interval30Item.Checked = _pollIntervalSeconds == 30;
             _interval60Item.Checked = _pollIntervalSeconds == 60;
             _interval120Item.Checked = _pollIntervalSeconds == 120;
+        }
+
+        private void ToggleDischargeSmoothing(object sender, EventArgs e)
+        {
+            _dischargeSmoothingEnabled = !_dischargeSmoothingEnabled;
+            _smoothingMenuItem.Checked = _dischargeSmoothingEnabled;
+            _smoothedDischargePercent = null;
+            SaveSettings();
+            TriggerRefresh();
         }
 
         private void ToggleLowBatteryAlert(object sender, EventArgs e)
@@ -362,6 +398,10 @@ namespace MchoseBatteryTray
                     {
                         _lowBatteryAlertEnabled = alert;
                     }
+                    else if (key == "DischargeSmoothing" && bool.TryParse(val, out alert))
+                    {
+                        _dischargeSmoothingEnabled = alert;
+                    }
                 }
             }
             catch
@@ -379,7 +419,8 @@ namespace MchoseBatteryTray
                 File.WriteAllLines(path, new[]
                 {
                     "PollIntervalSeconds=" + _pollIntervalSeconds,
-                    "LowBatteryAlert=" + _lowBatteryAlertEnabled
+                    "LowBatteryAlert=" + _lowBatteryAlertEnabled,
+                    "DischargeSmoothing=" + _dischargeSmoothingEnabled
                 });
             }
             catch
