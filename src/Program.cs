@@ -7,6 +7,7 @@ namespace MchoseBatteryTray
 {
     internal static class Program
     {
+        internal const string QuitEventName = @"Local\MchoseBatteryTray_Quit";
         private static readonly IntPtr DpiAwarenessContextPerMonitorAwareV2 = new IntPtr(-4);
 
         [DllImport("user32.dll")]
@@ -16,8 +17,15 @@ namespace MchoseBatteryTray
         private static extern bool SetProcessDPIAware();
 
         [STAThread]
-        private static void Main()
+        private static void Main(string[] args)
         {
+            if (args != null && args.Length > 0 &&
+                string.Equals(args[0], "--quit", StringComparison.OrdinalIgnoreCase))
+            {
+                SignalQuit();
+                return;
+            }
+
             try
             {
                 if (!SetProcessDpiAwarenessContext(DpiAwarenessContextPerMonitorAwareV2))
@@ -41,6 +49,21 @@ namespace MchoseBatteryTray
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 Application.Run(new TrayApplicationContext());
+            }
+        }
+
+        private static void SignalQuit()
+        {
+            try
+            {
+                using (EventWaitHandle quitEvent = EventWaitHandle.OpenExisting(QuitEventName))
+                {
+                    quitEvent.Set();
+                }
+            }
+            catch (WaitHandleCannotBeOpenedException)
+            {
+                // Not currently running.
             }
         }
     }

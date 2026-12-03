@@ -19,6 +19,9 @@ namespace MchoseBatteryTray
         private readonly NotifyIcon _notifyIcon;
         private readonly System.Windows.Forms.Timer _pollTimer;
         private readonly SystemEventsListener _eventWindow;
+        private readonly EventWaitHandle _quitEvent;
+        private readonly RegisteredWaitHandle _quitWaitHandle;
+        private readonly SynchronizationContext _uiContext;
 
         private readonly ToolStripMenuItem _statusMenuItem;
         private readonly ToolStripMenuItem _lowAlertMenuItem;
@@ -104,6 +107,25 @@ namespace MchoseBatteryTray
 
             _eventWindow = new SystemEventsListener(TriggerRefreshDelayed);
             SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+
+            _uiContext = SynchronizationContext.Current;
+            _quitEvent = new EventWaitHandle(false, EventResetMode.ManualReset, Program.QuitEventName);
+            _quitWaitHandle = ThreadPool.RegisterWaitForSingleObject(
+                _quitEvent,
+                (state, timedOut) =>
+                {
+                    if (_uiContext != null)
+                    {
+                        _uiContext.Post(_ => ExitApplication(), null);
+                    }
+                    else
+                    {
+                        ExitApplication();
+                    }
+                },
+                null,
+                Timeout.Infinite,
+                true);
 
             // Render initial placeholder icon immediately, then fetch live state asynchronously.
             ApplyReading(new BatteryReading
@@ -369,6 +391,14 @@ namespace MchoseBatteryTray
         private void ExitApplication()
         {
             SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+            if (_quitWaitHandle != null)
+            {
+                _quitWaitHandle.Unregister(null);
+            }
+            if (_quitEvent != null)
+            {
+                _quitEvent.Dispose();
+            }
             _pollTimer.Stop();
             _pollTimer.Dispose();
             _eventWindow.DestroyHandle();
