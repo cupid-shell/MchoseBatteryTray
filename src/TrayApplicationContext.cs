@@ -13,6 +13,7 @@ namespace MchoseBatteryTray
 {
     internal sealed class TrayApplicationContext : ApplicationContext
     {
+        internal const string AppVersion = "1.0.3";
         private const string AppName = "MchoseBatteryTray";
         private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const int IdleSkipThresholdMs = 45000;
@@ -55,6 +56,7 @@ namespace MchoseBatteryTray
 
         private readonly ToolStripMenuItem _statusMenuItem;
         private readonly ToolStripMenuItem _lastCheckedMenuItem;
+        private readonly ToolStripMenuItem _fullChargeAlertMenuItem;
         private readonly ToolStripMenuItem _smoothingMenuItem;
         private readonly ToolStripMenuItem _startupMenuItem;
         private readonly Dictionary<int, ToolStripMenuItem> _intervalItems = new Dictionary<int, ToolStripMenuItem>();
@@ -70,8 +72,10 @@ namespace MchoseBatteryTray
         private int? _lastChargedPercent;
         private Icon _currentIcon;
         private bool _lowAlertShownForCurrentDischarge;
+        private bool _fullChargeAlertShownForCurrentCharge;
         private int _pollIntervalSeconds = DefaultPollIntervalSeconds;
         private int _lowBatteryThreshold = 15;
+        private bool _fullChargeAlertEnabled = true;
         private bool _dischargeSmoothingEnabled = true;
         private bool _pendingReturnFromIdleRefresh;
         private int _isRefreshing;
@@ -107,6 +111,11 @@ namespace MchoseBatteryTray
                 alertMenu.DropDownItems.Add(item);
             }
 
+            _fullChargeAlertMenuItem = new ToolStripMenuItem("Full Charge Alert (100%)", null, ToggleFullChargeAlert)
+            {
+                Checked = _fullChargeAlertEnabled
+            };
+
             _smoothingMenuItem = new ToolStripMenuItem("Smooth Discharge Readings", null, ToggleDischargeSmoothing)
             {
                 Checked = _dischargeSmoothingEnabled
@@ -129,6 +138,7 @@ namespace MchoseBatteryTray
                 refreshItem,
                 intervalMenu,
                 alertMenu,
+                _fullChargeAlertMenuItem,
                 _smoothingMenuItem,
                 _startupMenuItem,
                 new ToolStripSeparator(),
@@ -257,6 +267,10 @@ namespace MchoseBatteryTray
             if (_lastReading != null && (e.Category == UserPreferenceCategory.General || e.Category == UserPreferenceCategory.Color))
             {
                 UpdateIconAndTooltip(_lastReading);
+                if (_dashboardForm != null && !_dashboardForm.IsDisposed)
+                {
+                    _dashboardForm.ApplyTheme();
+                }
             }
         }
 
@@ -324,7 +338,7 @@ namespace MchoseBatteryTray
                 {
                     _smoothedDischargePercent = raw;
                     _pendingLowerRawPercent = null;
-                    if (reading.IsCharging)
+                    if (reading.IsCharging || (reading.State == MouseConnectionState.ConnectedWired && raw >= 98))
                     {
                         _lastChargedLocal = DateTime.Now;
                         _lastChargedPercent = raw;
@@ -354,13 +368,11 @@ namespace MchoseBatteryTray
                             int drop = _smoothedDischargePercent.Value - raw;
                             if (drop >= 3)
                             {
-                                // Genuine larger drop (e.g. after long idle/sleep).
                                 _smoothedDischargePercent = raw;
                                 _pendingLowerRawPercent = null;
                             }
                             else
                             {
-                                // 2-sample confirmation for small 1-2% drops to filter split-second movement sag.
                                 if (_pendingLowerRawPercent.HasValue && _pendingLowerRawPercent.Value <= _smoothedDischargePercent.Value - 1)
                                 {
                                     _smoothedDischargePercent = Math.Max(raw, _pendingLowerRawPercent.Value);
@@ -374,7 +386,6 @@ namespace MchoseBatteryTray
                         }
                         else
                         {
-                            // Raw stayed steady or bounced up <= 8%: clear pending dip.
                             _pendingLowerRawPercent = null;
                         }
 
@@ -403,7 +414,6 @@ namespace MchoseBatteryTray
             }
             else if (reading.State == MouseConnectionState.Sleeping)
             {
-                // If sleeping when scheduled poll ran, refresh once as soon as user returns.
                 _pendingReturnFromIdleRefresh = true;
                 if (!_idleReturnTimer.Enabled)
                 {
@@ -419,6 +429,7 @@ namespace MchoseBatteryTray
             _lastReading = reading;
             UpdateIconAndTooltip(reading);
 
+            // Low battery alert
             if (reading.IsCharging)
             {
                 _lowAlertShownForCurrentDischarge = false;
@@ -439,6 +450,25 @@ namespace MchoseBatteryTray
             else if (reading.Percent.HasValue && reading.Percent.Value > _lowBatteryThreshold + 5)
             {
                 _lowAlertShownForCurrentDischarge = false;
+            }
+
+            // Full charge alert (100%)
+            if (_fullChargeAlertEnabled &&
+                reading.Percent.HasValue &&
+                reading.Percent.Value >= 100 &&
+                !_fullChargeAlertShownForCurrentCharge &&
+                (reading.IsCharging || reading.State == MouseConnectionState.ConnectedWired))
+            {
+                _fullChargeAlertShownForCurrentCharge = true;
+                _notifyIcon.ShowBalloonTip(
+                    5000,
+                    reading.ProductName + " Fully Charged",
+                    "Battery has reached 100%. You can unplug the cable.",
+                    ToolTipIcon.Info);
+            }
+            else if (reading.Percent.HasValue && reading.Percent.Value < 96 && !reading.IsCharging)
+            {
+                _fullChargeAlertShownForCurrentCharge = false;
             }
         }
 
@@ -518,7 +548,7 @@ namespace MchoseBatteryTray
         {
             if (_dashboardForm == null || _dashboardForm.IsDisposed)
             {
-                _dashboardForm = new DashboardForm(TriggerRefresh, MarkChargedNow);
+                _dashboardForm = new DashboardForm(AppVersion, TriggerRefresh, MarkChargedNow);
                 _dashboardForm.FormClosed += (s, e) =>
                 {
                     _dashboardForm = null;
@@ -590,6 +620,13 @@ namespace MchoseBatteryTray
             {
                 kv.Value.Checked = (kv.Key == _lowBatteryThreshold);
             }
+        }
+
+        private void ToggleFullChargeAlert(object sender, EventArgs e)
+        {
+            _fullChargeAlertEnabled = !_fullChargeAlertEnabled;
+            _fullChargeAlertMenuItem.Checked = _fullChargeAlertEnabled;
+            SaveSettings();
         }
 
         private void ToggleDischargeSmoothing(object sender, EventArgs e)
@@ -687,6 +724,10 @@ namespace MchoseBatteryTray
                     {
                         _lowBatteryThreshold = boolVal ? 15 : 0;
                     }
+                    else if (key == "FullChargeAlert" && bool.TryParse(val, out boolVal))
+                    {
+                        _fullChargeAlertEnabled = boolVal;
+                    }
                     else if (key == "DischargeSmoothing" && bool.TryParse(val, out boolVal))
                     {
                         _dischargeSmoothingEnabled = boolVal;
@@ -732,6 +773,7 @@ namespace MchoseBatteryTray
                 {
                     "PollIntervalSeconds=" + _pollIntervalSeconds,
                     "LowBatteryThreshold=" + _lowBatteryThreshold,
+                    "FullChargeAlert=" + _fullChargeAlertEnabled,
                     "DischargeSmoothing=" + _dischargeSmoothingEnabled
                 };
                 if (_lastKnownPercent.HasValue)
