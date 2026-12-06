@@ -6,15 +6,17 @@ Lightweight native Windows taskbar battery indicator for the **MCHOSE G3 V2 Pro*
 
 - **Tiny bar + percentage tray icon**: Crisp, DPI-aware taskbar icon showing the exact battery percentage above a color-coded battery bar (adapts automatically to Windows light/dark taskbar themes).
 - **2.4GHz & Wired support**: Reads battery status directly via Windows native HID APIs (`hid.dll` / `setupapi.dll`) without keeping M HUB running.
-- **Low RAM footprint**: Tiny native Windows binary (~30 KB) with zero Electron/Chromium runtime overhead.
-- **Smart sleep & wake handling**: Preserves the last known battery percentage while the mouse is idle/asleep instead of resetting to `0%`, and refreshes immediately on USB plug/unplug or Windows wake from sleep.
+- **Battery-friendly polling & idle guard**: Checks once at PC startup, skips polling whenever you're idle (`>= 45s`) so the mouse sleeps normally, and runs one refresh when you return from idle/sleep.
+- **2-sample discharge smoothing**: Filters split-second 1–2% movement voltage dips while unplugged so the percentage counts down smoothly.
+- **On-demand Dashboard window**: Double-click the tray icon (or click **Open Dashboard**) to view current charge, last checked time (12-hour format), when the mouse was **last charged**, and how many **days and hours** have passed since then.
 - **Tray menu**:
-  - Live status line (e.g. `MCHOSE G3 V2 Pro: 85% (2.4GHz)`)
-  - Left-click tray icon or click **Refresh Now** for an immediate update
-  - Configurable **Poll Interval** (`15s`, `30s`, `60s`, `2m`)
-  - **Smooth Discharge Readings** toggle (prevents 1–2% voltage-sag bouncing while unplugged)
-  - **Low Battery Alert (15%)** toast notification toggle
+  - Live status line & last checked time (12-hour format, e.g. `4:55 PM`)
+  - **Open Dashboard** & **Refresh Now** (single left-click also refreshes)
+  - **Poll Interval**: `1m`, `3m`, `5m` (default), `10m`, `30m`, `1hr`, `3hr`, `6hr`, `12hr`, `24hr`
+  - **Low Battery Alert**: `Off`, `10%`, `15%`, `20%`
+  - **Smooth Discharge Readings** toggle
   - **Start with Windows** toggle
+- **Remembers last known %**: Restores your last cached percentage across PC reboots until the mouse wakes up.
 
 ## Install / Update
 
@@ -23,7 +25,7 @@ Lightweight native Windows taskbar battery indicator for the **MCHOSE G3 V2 Pro*
    - Installs to `%LocalAppData%\Programs\MchoseBatteryTray\MchoseBatteryTray.exe`
    - Adds a **Start Menu** shortcut (`MchoseBatteryTray`)
    - Registers **MCHOSE Battery Tray** in **Windows Settings -> Apps -> Installed apps**
-   - Optionally enables **Start with Windows** and launches the tray icon immediately
+   - Preserves existing settings and startup preferences on updates
 
 *(Silent install flags for scripting: `MchoseBatteryTray-Setup.exe --silent --autostart`)*
 

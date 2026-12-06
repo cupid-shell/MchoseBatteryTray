@@ -12,7 +12,7 @@ namespace MchoseBatteryTraySetup
     {
         private const string AppName = "MchoseBatteryTray";
         private const string DisplayName = "MCHOSE Battery Tray";
-        private const string AppVersion = "1.0.1";
+        private const string AppVersion = "1.0.2";
         private const string Publisher = "Avishek Adhikari";
         private const string QuitEventName = @"Local\MchoseBatteryTray_Quit";
         private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";

@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -13,33 +15,65 @@ namespace MchoseBatteryTray
     {
         private const string AppName = "MchoseBatteryTray";
         private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        private const int LowBatteryThreshold = 15;
+        private const int IdleSkipThresholdMs = 45000;
+        private const int DefaultPollIntervalSeconds = 300; // 5 minutes
+
+        private static readonly int[] PollIntervalOptionsSeconds =
+        {
+            60,      // 1 min
+            180,     // 3 min
+            300,     // 5 min
+            600,     // 10 min
+            1800,    // 30 min
+            3600,    // 1 hr
+            10800,   // 3 hr
+            21600,   // 6 hr
+            43200,   // 12 hr
+            86400    // 24 hr
+        };
+
+        private static readonly int[] LowBatteryThresholdOptions = { 0, 10, 15, 20 };
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct LASTINPUTINFO
+        {
+            public uint cbSize;
+            public uint dwTime;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
 
         private readonly HidBatteryReader _reader = new HidBatteryReader();
         private readonly NotifyIcon _notifyIcon;
         private readonly System.Windows.Forms.Timer _pollTimer;
+        private readonly System.Windows.Forms.Timer _idleReturnTimer;
         private readonly SystemEventsListener _eventWindow;
         private readonly EventWaitHandle _quitEvent;
         private readonly RegisteredWaitHandle _quitWaitHandle;
         private readonly SynchronizationContext _uiContext;
 
         private readonly ToolStripMenuItem _statusMenuItem;
+        private readonly ToolStripMenuItem _lastCheckedMenuItem;
         private readonly ToolStripMenuItem _smoothingMenuItem;
-        private readonly ToolStripMenuItem _lowAlertMenuItem;
         private readonly ToolStripMenuItem _startupMenuItem;
-        private readonly ToolStripMenuItem _interval15Item;
-        private readonly ToolStripMenuItem _interval30Item;
-        private readonly ToolStripMenuItem _interval60Item;
-        private readonly ToolStripMenuItem _interval120Item;
+        private readonly Dictionary<int, ToolStripMenuItem> _intervalItems = new Dictionary<int, ToolStripMenuItem>();
+        private readonly Dictionary<int, ToolStripMenuItem> _thresholdItems = new Dictionary<int, ToolStripMenuItem>();
 
+        private DashboardForm _dashboardForm;
         private BatteryReading _lastReading;
         private int? _lastKnownPercent;
         private int? _smoothedDischargePercent;
+        private int? _pendingLowerRawPercent;
+        private DateTime? _lastUpdatedLocal;
+        private DateTime? _lastChargedLocal;
+        private int? _lastChargedPercent;
         private Icon _currentIcon;
         private bool _lowAlertShownForCurrentDischarge;
-        private int _pollIntervalSeconds = 60;
-        private bool _lowBatteryAlertEnabled = true;
+        private int _pollIntervalSeconds = DefaultPollIntervalSeconds;
+        private int _lowBatteryThreshold = 15;
         private bool _dischargeSmoothingEnabled = true;
+        private bool _pendingReturnFromIdleRefresh;
         private int _isRefreshing;
 
         public TrayApplicationContext()
@@ -47,27 +81,35 @@ namespace MchoseBatteryTray
             LoadSettings();
 
             _statusMenuItem = new ToolStripMenuItem("Checking mouse...") { Enabled = false };
+            _lastCheckedMenuItem = new ToolStripMenuItem("Last checked: --") { Enabled = false };
+            var openDashboardItem = new ToolStripMenuItem("Open Dashboard", null, (s, e) => ShowDashboard())
+            {
+                Font = new Font(SystemFonts.MenuFont, FontStyle.Bold)
+            };
             var refreshItem = new ToolStripMenuItem("Refresh Now", null, (s, e) => TriggerRefresh());
 
-            _interval15Item = new ToolStripMenuItem("15 seconds", null, (s, e) => SetPollInterval(15));
-            _interval30Item = new ToolStripMenuItem("30 seconds", null, (s, e) => SetPollInterval(30));
-            _interval60Item = new ToolStripMenuItem("60 seconds", null, (s, e) => SetPollInterval(60));
-            _interval120Item = new ToolStripMenuItem("2 minutes", null, (s, e) => SetPollInterval(120));
-
             var intervalMenu = new ToolStripMenuItem("Poll Interval");
-            intervalMenu.DropDownItems.AddRange(new ToolStripItem[]
+            foreach (int seconds in PollIntervalOptionsSeconds)
             {
-                _interval15Item, _interval30Item, _interval60Item, _interval120Item
-            });
+                int captured = seconds;
+                var item = new ToolStripMenuItem(FormatIntervalLabel(seconds), null, (s, e) => SetPollInterval(captured));
+                _intervalItems[seconds] = item;
+                intervalMenu.DropDownItems.Add(item);
+            }
+
+            var alertMenu = new ToolStripMenuItem("Low Battery Alert");
+            foreach (int threshold in LowBatteryThresholdOptions)
+            {
+                int captured = threshold;
+                string label = threshold == 0 ? "Off" : (threshold + "%");
+                var item = new ToolStripMenuItem(label, null, (s, e) => SetLowBatteryThreshold(captured));
+                _thresholdItems[threshold] = item;
+                alertMenu.DropDownItems.Add(item);
+            }
 
             _smoothingMenuItem = new ToolStripMenuItem("Smooth Discharge Readings", null, ToggleDischargeSmoothing)
             {
                 Checked = _dischargeSmoothingEnabled
-            };
-
-            _lowAlertMenuItem = new ToolStripMenuItem("Low Battery Alert (15%)", null, ToggleLowBatteryAlert)
-            {
-                Checked = _lowBatteryAlertEnabled
             };
 
             _startupMenuItem = new ToolStripMenuItem("Start with Windows", null, ToggleStartup)
@@ -81,11 +123,13 @@ namespace MchoseBatteryTray
             menu.Items.AddRange(new ToolStripItem[]
             {
                 _statusMenuItem,
+                _lastCheckedMenuItem,
                 new ToolStripSeparator(),
+                openDashboardItem,
                 refreshItem,
                 intervalMenu,
+                alertMenu,
                 _smoothingMenuItem,
-                _lowAlertMenuItem,
                 _startupMenuItem,
                 new ToolStripSeparator(),
                 exitItem
@@ -104,15 +148,28 @@ namespace MchoseBatteryTray
                     TriggerRefresh();
                 }
             };
+            _notifyIcon.MouseDoubleClick += (s, e) =>
+            {
+                if (e.Button == MouseButtons.Left)
+                {
+                    ShowDashboard();
+                }
+            };
 
             UpdateIntervalChecks();
+            UpdateThresholdChecks();
 
             _pollTimer = new System.Windows.Forms.Timer
             {
                 Interval = _pollIntervalSeconds * 1000
             };
-            _pollTimer.Tick += (s, e) => TriggerRefresh();
+            _pollTimer.Tick += (s, e) => OnPollTimerTick();
             _pollTimer.Start();
+
+            // Lightweight pure-OS idle check (no HID traffic) active only when a scheduled poll
+            // was skipped due to user inactivity, so returning to the PC triggers one fresh read.
+            _idleReturnTimer = new System.Windows.Forms.Timer { Interval = 10000 };
+            _idleReturnTimer.Tick += (s, e) => OnIdleReturnCheckTick();
 
             _eventWindow = new SystemEventsListener(TriggerRefreshDelayed);
             SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
@@ -136,14 +193,63 @@ namespace MchoseBatteryTray
                 Timeout.Infinite,
                 true);
 
-            // Render initial placeholder icon immediately, then fetch live state asynchronously.
-            ApplyReading(new BatteryReading
+            // Render cached state immediately, then perform one startup refresh.
+            _lastReading = new BatteryReading
             {
                 State = MouseConnectionState.Sleeping,
+                Percent = _lastKnownPercent,
                 ProductName = "MCHOSE G3 V2 Pro",
-                Timestamp = DateTime.Now
-            });
+                Timestamp = _lastUpdatedLocal ?? DateTime.Now
+            };
+            UpdateIconAndTooltip(_lastReading);
             TriggerRefresh();
+        }
+
+        private void OnPollTimerTick()
+        {
+            if (GetUserIdleTimeMs() >= IdleSkipThresholdMs)
+            {
+                // User is idle: avoid waking the mouse or keeping its RF link busy.
+                _pendingReturnFromIdleRefresh = true;
+                if (!_idleReturnTimer.Enabled)
+                {
+                    _idleReturnTimer.Start();
+                }
+                return;
+            }
+
+            _pendingReturnFromIdleRefresh = false;
+            _idleReturnTimer.Stop();
+            TriggerRefresh();
+        }
+
+        private void OnIdleReturnCheckTick()
+        {
+            if (!_pendingReturnFromIdleRefresh)
+            {
+                _idleReturnTimer.Stop();
+                return;
+            }
+
+            if (GetUserIdleTimeMs() < 15000)
+            {
+                _pendingReturnFromIdleRefresh = false;
+                _idleReturnTimer.Stop();
+                TriggerRefresh();
+            }
+        }
+
+        private static uint GetUserIdleTimeMs()
+        {
+            var lii = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO)) };
+            if (!GetLastInputInfo(ref lii))
+            {
+                return 0;
+            }
+            unchecked
+            {
+                return (uint)Environment.TickCount - lii.dwTime;
+            }
         }
 
         private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
@@ -172,7 +278,7 @@ namespace MchoseBatteryTray
                 return;
             }
 
-            SynchronizationContext uiContext = SynchronizationContext.Current;
+            SynchronizationContext uiContext = SynchronizationContext.Current ?? _uiContext;
             Task.Run(() =>
             {
                 try
@@ -207,27 +313,107 @@ namespace MchoseBatteryTray
 
         private void ApplyReading(BatteryReading reading)
         {
+            bool settingsChanged = false;
+
             if (reading.Percent.HasValue)
             {
                 int raw = reading.Percent.Value;
-                if (reading.IsCharging || reading.State == MouseConnectionState.ConnectedWired || !_dischargeSmoothingEnabled)
+                int? previousKnown = _lastKnownPercent;
+
+                if (reading.IsCharging || reading.State == MouseConnectionState.ConnectedWired)
                 {
                     _smoothedDischargePercent = raw;
+                    _pendingLowerRawPercent = null;
+                    if (reading.IsCharging)
+                    {
+                        _lastChargedLocal = DateTime.Now;
+                        _lastChargedPercent = raw;
+                        settingsChanged = true;
+                    }
                 }
                 else if (reading.State == MouseConnectionState.Connected24G)
                 {
-                    // Clamp small (<= 8%) upward ADC voltage rebounds while discharging on battery,
-                    // while still allowing large increases if charged externally off-PC.
-                    if (!_smoothedDischargePercent.HasValue ||
-                        raw <= _smoothedDischargePercent.Value ||
-                        (raw - _smoothedDischargePercent.Value) > 8)
+                    if (_dischargeSmoothingEnabled)
+                    {
+                        if (!_smoothedDischargePercent.HasValue)
+                        {
+                            _smoothedDischargePercent = raw;
+                            _pendingLowerRawPercent = null;
+                        }
+                        else if (raw - _smoothedDischargePercent.Value > 8)
+                        {
+                            // Charged externally off-PC: accept jump and record charge timestamp.
+                            _smoothedDischargePercent = raw;
+                            _pendingLowerRawPercent = null;
+                            _lastChargedLocal = DateTime.Now;
+                            _lastChargedPercent = raw;
+                            settingsChanged = true;
+                        }
+                        else if (raw < _smoothedDischargePercent.Value)
+                        {
+                            int drop = _smoothedDischargePercent.Value - raw;
+                            if (drop >= 3)
+                            {
+                                // Genuine larger drop (e.g. after long idle/sleep).
+                                _smoothedDischargePercent = raw;
+                                _pendingLowerRawPercent = null;
+                            }
+                            else
+                            {
+                                // 2-sample confirmation for small 1-2% drops to filter split-second movement sag.
+                                if (_pendingLowerRawPercent.HasValue && _pendingLowerRawPercent.Value <= _smoothedDischargePercent.Value - 1)
+                                {
+                                    _smoothedDischargePercent = Math.Max(raw, _pendingLowerRawPercent.Value);
+                                    _pendingLowerRawPercent = null;
+                                }
+                                else
+                                {
+                                    _pendingLowerRawPercent = raw;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            // Raw stayed steady or bounced up <= 8%: clear pending dip.
+                            _pendingLowerRawPercent = null;
+                        }
+
+                        reading.Percent = _smoothedDischargePercent.Value;
+                    }
+                    else
                     {
                         _smoothedDischargePercent = raw;
+                        _pendingLowerRawPercent = null;
+                        if (previousKnown.HasValue && raw - previousKnown.Value > 8)
+                        {
+                            _lastChargedLocal = DateTime.Now;
+                            _lastChargedPercent = raw;
+                            settingsChanged = true;
+                        }
                     }
-                    reading.Percent = _smoothedDischargePercent.Value;
                 }
 
-                _lastKnownPercent = reading.Percent.Value;
+                if (_lastKnownPercent != reading.Percent.Value)
+                {
+                    _lastKnownPercent = reading.Percent.Value;
+                    settingsChanged = true;
+                }
+                _lastUpdatedLocal = DateTime.Now;
+                settingsChanged = true;
+            }
+            else if (reading.State == MouseConnectionState.Sleeping)
+            {
+                // If sleeping when scheduled poll ran, refresh once as soon as user returns.
+                _pendingReturnFromIdleRefresh = true;
+                if (!_idleReturnTimer.Enabled)
+                {
+                    _idleReturnTimer.Start();
+                }
+            }
+
+            if (settingsChanged)
+            {
+                SaveSettings();
             }
 
             _lastReading = reading;
@@ -237,9 +423,9 @@ namespace MchoseBatteryTray
             {
                 _lowAlertShownForCurrentDischarge = false;
             }
-            else if (_lowBatteryAlertEnabled &&
+            else if (_lowBatteryThreshold > 0 &&
                      reading.Percent.HasValue &&
-                     reading.Percent.Value <= LowBatteryThreshold &&
+                     reading.Percent.Value <= _lowBatteryThreshold &&
                      !_lowAlertShownForCurrentDischarge &&
                      (reading.State == MouseConnectionState.Connected24G || reading.State == MouseConnectionState.ConnectedWired))
             {
@@ -250,7 +436,7 @@ namespace MchoseBatteryTray
                     string.Format("Battery is at {0}%.", reading.Percent.Value),
                     ToolTipIcon.Warning);
             }
-            else if (reading.Percent.HasValue && reading.Percent.Value > LowBatteryThreshold + 5)
+            else if (reading.Percent.HasValue && reading.Percent.Value > _lowBatteryThreshold + 5)
             {
                 _lowAlertShownForCurrentDischarge = false;
             }
@@ -268,8 +454,35 @@ namespace MchoseBatteryTray
             }
 
             string statusText = FormatStatusText(reading);
+            string timeText = _lastUpdatedLocal.HasValue
+                ? _lastUpdatedLocal.Value.ToString("h:mm tt", CultureInfo.InvariantCulture)
+                : "--";
+
             _statusMenuItem.Text = statusText;
-            _notifyIcon.Text = statusText.Length > 63 ? statusText.Substring(0, 63) : statusText;
+            _lastCheckedMenuItem.Text = "Last checked: " + timeText;
+
+            string tooltip = statusText + " • " + timeText;
+            if (tooltip.Length > 63)
+            {
+                string shortName = "G3 V2 Pro";
+                string shortStatus = statusText.Replace("MCHOSE G3 V2 Pro", shortName);
+                tooltip = shortStatus + " • " + timeText;
+                if (tooltip.Length > 63)
+                {
+                    tooltip = tooltip.Substring(0, 63);
+                }
+            }
+            _notifyIcon.Text = tooltip;
+
+            if (_dashboardForm != null && !_dashboardForm.IsDisposed)
+            {
+                _dashboardForm.UpdateState(
+                    reading,
+                    _lastKnownPercent,
+                    _lastUpdatedLocal,
+                    _lastChargedLocal,
+                    _lastChargedPercent);
+            }
         }
 
         private string FormatStatusText(BatteryReading reading)
@@ -290,6 +503,62 @@ namespace MchoseBatteryTray
             }
         }
 
+        private static string FormatIntervalLabel(int seconds)
+        {
+            if (seconds < 3600)
+            {
+                int mins = seconds / 60;
+                return mins == 1 ? "1 minute" : (mins + " minutes");
+            }
+            int hrs = seconds / 3600;
+            return hrs == 1 ? "1 hour" : (hrs + " hours");
+        }
+
+        private void ShowDashboard()
+        {
+            if (_dashboardForm == null || _dashboardForm.IsDisposed)
+            {
+                _dashboardForm = new DashboardForm(TriggerRefresh, MarkChargedNow);
+                _dashboardForm.FormClosed += (s, e) =>
+                {
+                    _dashboardForm = null;
+                };
+            }
+
+            _dashboardForm.UpdateState(
+                _lastReading,
+                _lastKnownPercent,
+                _lastUpdatedLocal,
+                _lastChargedLocal,
+                _lastChargedPercent);
+
+            if (!_dashboardForm.Visible)
+            {
+                _dashboardForm.Show();
+            }
+            if (_dashboardForm.WindowState == FormWindowState.Minimized)
+            {
+                _dashboardForm.WindowState = FormWindowState.Normal;
+            }
+            _dashboardForm.Activate();
+        }
+
+        private void MarkChargedNow()
+        {
+            _lastChargedLocal = DateTime.Now;
+            _lastChargedPercent = _lastKnownPercent;
+            SaveSettings();
+            if (_dashboardForm != null && !_dashboardForm.IsDisposed)
+            {
+                _dashboardForm.UpdateState(
+                    _lastReading,
+                    _lastKnownPercent,
+                    _lastUpdatedLocal,
+                    _lastChargedLocal,
+                    _lastChargedPercent);
+            }
+        }
+
         private void SetPollInterval(int seconds)
         {
             _pollIntervalSeconds = seconds;
@@ -301,10 +570,26 @@ namespace MchoseBatteryTray
 
         private void UpdateIntervalChecks()
         {
-            _interval15Item.Checked = _pollIntervalSeconds == 15;
-            _interval30Item.Checked = _pollIntervalSeconds == 30;
-            _interval60Item.Checked = _pollIntervalSeconds == 60;
-            _interval120Item.Checked = _pollIntervalSeconds == 120;
+            foreach (KeyValuePair<int, ToolStripMenuItem> kv in _intervalItems)
+            {
+                kv.Value.Checked = (kv.Key == _pollIntervalSeconds);
+            }
+        }
+
+        private void SetLowBatteryThreshold(int threshold)
+        {
+            _lowBatteryThreshold = threshold;
+            _lowAlertShownForCurrentDischarge = false;
+            UpdateThresholdChecks();
+            SaveSettings();
+        }
+
+        private void UpdateThresholdChecks()
+        {
+            foreach (KeyValuePair<int, ToolStripMenuItem> kv in _thresholdItems)
+            {
+                kv.Value.Checked = (kv.Key == _lowBatteryThreshold);
+            }
         }
 
         private void ToggleDischargeSmoothing(object sender, EventArgs e)
@@ -312,15 +597,9 @@ namespace MchoseBatteryTray
             _dischargeSmoothingEnabled = !_dischargeSmoothingEnabled;
             _smoothingMenuItem.Checked = _dischargeSmoothingEnabled;
             _smoothedDischargePercent = null;
+            _pendingLowerRawPercent = null;
             SaveSettings();
             TriggerRefresh();
-        }
-
-        private void ToggleLowBatteryAlert(object sender, EventArgs e)
-        {
-            _lowBatteryAlertEnabled = !_lowBatteryAlertEnabled;
-            _lowAlertMenuItem.Checked = _lowBatteryAlertEnabled;
-            SaveSettings();
         }
 
         private void ToggleStartup(object sender, EventArgs e)
@@ -385,22 +664,55 @@ namespace MchoseBatteryTray
                     if (parts.Length != 2) continue;
                     string key = parts[0].Trim();
                     string val = parts[1].Trim();
-                    int interval;
-                    bool alert;
-                    if (key == "PollIntervalSeconds" && int.TryParse(val, out interval))
+
+                    int intVal;
+                    bool boolVal;
+                    DateTime dtVal;
+
+                    if (key == "PollIntervalSeconds" && int.TryParse(val, out intVal))
                     {
-                        if (interval == 15 || interval == 30 || interval == 60 || interval == 120)
+                        if (Array.IndexOf(PollIntervalOptionsSeconds, intVal) >= 0)
                         {
-                            _pollIntervalSeconds = interval;
+                            _pollIntervalSeconds = intVal;
                         }
                     }
-                    else if (key == "LowBatteryAlert" && bool.TryParse(val, out alert))
+                    else if (key == "LowBatteryThreshold" && int.TryParse(val, out intVal))
                     {
-                        _lowBatteryAlertEnabled = alert;
+                        if (Array.IndexOf(LowBatteryThresholdOptions, intVal) >= 0)
+                        {
+                            _lowBatteryThreshold = intVal;
+                        }
                     }
-                    else if (key == "DischargeSmoothing" && bool.TryParse(val, out alert))
+                    else if (key == "LowBatteryAlert" && bool.TryParse(val, out boolVal))
                     {
-                        _dischargeSmoothingEnabled = alert;
+                        _lowBatteryThreshold = boolVal ? 15 : 0;
+                    }
+                    else if (key == "DischargeSmoothing" && bool.TryParse(val, out boolVal))
+                    {
+                        _dischargeSmoothingEnabled = boolVal;
+                    }
+                    else if (key == "LastKnownPercent" && int.TryParse(val, out intVal))
+                    {
+                        if (intVal >= 1 && intVal <= 100)
+                        {
+                            _lastKnownPercent = intVal;
+                            _smoothedDischargePercent = intVal;
+                        }
+                    }
+                    else if (key == "LastUpdatedUtc" && DateTime.TryParse(val, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out dtVal))
+                    {
+                        _lastUpdatedLocal = dtVal.ToLocalTime();
+                    }
+                    else if (key == "LastChargedUtc" && DateTime.TryParse(val, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out dtVal))
+                    {
+                        _lastChargedLocal = dtVal.ToLocalTime();
+                    }
+                    else if (key == "LastChargedPercent" && int.TryParse(val, out intVal))
+                    {
+                        if (intVal >= 1 && intVal <= 100)
+                        {
+                            _lastChargedPercent = intVal;
+                        }
                     }
                 }
             }
@@ -416,12 +728,29 @@ namespace MchoseBatteryTray
             {
                 string path = GetSettingsPath();
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
-                File.WriteAllLines(path, new[]
+                var lines = new List<string>
                 {
                     "PollIntervalSeconds=" + _pollIntervalSeconds,
-                    "LowBatteryAlert=" + _lowBatteryAlertEnabled,
+                    "LowBatteryThreshold=" + _lowBatteryThreshold,
                     "DischargeSmoothing=" + _dischargeSmoothingEnabled
-                });
+                };
+                if (_lastKnownPercent.HasValue)
+                {
+                    lines.Add("LastKnownPercent=" + _lastKnownPercent.Value);
+                }
+                if (_lastUpdatedLocal.HasValue)
+                {
+                    lines.Add("LastUpdatedUtc=" + _lastUpdatedLocal.Value.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture));
+                }
+                if (_lastChargedLocal.HasValue)
+                {
+                    lines.Add("LastChargedUtc=" + _lastChargedLocal.Value.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture));
+                }
+                if (_lastChargedPercent.HasValue)
+                {
+                    lines.Add("LastChargedPercent=" + _lastChargedPercent.Value);
+                }
+                File.WriteAllLines(path, lines.ToArray());
             }
             catch
             {
@@ -440,8 +769,15 @@ namespace MchoseBatteryTray
             {
                 _quitEvent.Dispose();
             }
+            if (_dashboardForm != null && !_dashboardForm.IsDisposed)
+            {
+                _dashboardForm.Close();
+                _dashboardForm.Dispose();
+            }
             _pollTimer.Stop();
             _pollTimer.Dispose();
+            _idleReturnTimer.Stop();
+            _idleReturnTimer.Dispose();
             _eventWindow.DestroyHandle();
             _notifyIcon.Visible = false;
             _notifyIcon.Dispose();
