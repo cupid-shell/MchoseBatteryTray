@@ -13,7 +13,7 @@ namespace MchoseBatteryTray
 {
     internal sealed class TrayApplicationContext : ApplicationContext
     {
-        internal const string AppVersion = "1.0.3";
+        internal const string AppVersion = "1.0.4";
         private const string AppName = "MchoseBatteryTray";
         private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const int IdleSkipThresholdMs = 45000;
@@ -67,6 +67,7 @@ namespace MchoseBatteryTray
         private int? _lastKnownPercent;
         private int? _smoothedDischargePercent;
         private int? _pendingLowerRawPercent;
+        private int? _pendingHigherRawPercent;
         private DateTime? _lastUpdatedLocal;
         private DateTime? _lastChargedLocal;
         private int? _lastChargedPercent;
@@ -181,7 +182,7 @@ namespace MchoseBatteryTray
             _idleReturnTimer = new System.Windows.Forms.Timer { Interval = 10000 };
             _idleReturnTimer.Tick += (s, e) => OnIdleReturnCheckTick();
 
-            _eventWindow = new SystemEventsListener(TriggerRefreshDelayed);
+            _eventWindow = new SystemEventsListener(() => TriggerRefreshDelayed(1200));
             SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
 
             _uiContext = SynchronizationContext.Current;
@@ -203,7 +204,7 @@ namespace MchoseBatteryTray
                 Timeout.Infinite,
                 true);
 
-            // Render cached state immediately, then perform one startup refresh.
+            // Render cached state immediately, then perform one startup refresh after USB settles.
             _lastReading = new BatteryReading
             {
                 State = MouseConnectionState.Sleeping,
@@ -212,7 +213,7 @@ namespace MchoseBatteryTray
                 Timestamp = _lastUpdatedLocal ?? DateTime.Now
             };
             UpdateIconAndTooltip(_lastReading);
-            TriggerRefresh();
+            TriggerRefreshDelayed(2500);
         }
 
         private void OnPollTimerTick()
@@ -274,9 +275,9 @@ namespace MchoseBatteryTray
             }
         }
 
-        private void TriggerRefreshDelayed()
+        private void TriggerRefreshDelayed(int delayMs)
         {
-            Task.Delay(1200).ContinueWith(_ =>
+            Task.Delay(delayMs).ContinueWith(_ =>
             {
                 if (_notifyIcon.Visible)
                 {
@@ -332,13 +333,13 @@ namespace MchoseBatteryTray
             if (reading.Percent.HasValue)
             {
                 int raw = reading.Percent.Value;
-                int? previousKnown = _lastKnownPercent;
 
                 if (reading.IsCharging || reading.State == MouseConnectionState.ConnectedWired)
                 {
                     _smoothedDischargePercent = raw;
                     _pendingLowerRawPercent = null;
-                    if (reading.IsCharging || (reading.State == MouseConnectionState.ConnectedWired && raw >= 98))
+                    _pendingHigherRawPercent = null;
+                    if (reading.IsCharging)
                     {
                         _lastChargedLocal = DateTime.Now;
                         _lastChargedPercent = raw;
@@ -353,18 +354,29 @@ namespace MchoseBatteryTray
                         {
                             _smoothedDischargePercent = raw;
                             _pendingLowerRawPercent = null;
+                            _pendingHigherRawPercent = null;
                         }
                         else if (raw - _smoothedDischargePercent.Value > 8)
                         {
-                            // Charged externally off-PC: accept jump and record charge timestamp.
-                            _smoothedDischargePercent = raw;
-                            _pendingLowerRawPercent = null;
-                            _lastChargedLocal = DateTime.Now;
-                            _lastChargedPercent = raw;
-                            settingsChanged = true;
+                            // Require 2 consecutive readings to accept a large upward jump on 2.4GHz
+                            // (filters out receiver boot/wake cached spikes such as 80%), and never
+                            // overwrite LastCharged unless the hardware reports actual charging.
+                            if (_pendingHigherRawPercent.HasValue &&
+                                Math.Abs(raw - _pendingHigherRawPercent.Value) <= 5)
+                            {
+                                _smoothedDischargePercent = raw;
+                                _pendingHigherRawPercent = null;
+                                _pendingLowerRawPercent = null;
+                            }
+                            else
+                            {
+                                _pendingHigherRawPercent = raw;
+                                TriggerRefreshDelayed(3000);
+                            }
                         }
                         else if (raw < _smoothedDischargePercent.Value)
                         {
+                            _pendingHigherRawPercent = null;
                             int drop = _smoothedDischargePercent.Value - raw;
                             if (drop >= 3)
                             {
@@ -387,6 +399,7 @@ namespace MchoseBatteryTray
                         else
                         {
                             _pendingLowerRawPercent = null;
+                            _pendingHigherRawPercent = null;
                         }
 
                         reading.Percent = _smoothedDischargePercent.Value;
@@ -395,12 +408,7 @@ namespace MchoseBatteryTray
                     {
                         _smoothedDischargePercent = raw;
                         _pendingLowerRawPercent = null;
-                        if (previousKnown.HasValue && raw - previousKnown.Value > 8)
-                        {
-                            _lastChargedLocal = DateTime.Now;
-                            _lastChargedPercent = raw;
-                            settingsChanged = true;
-                        }
+                        _pendingHigherRawPercent = null;
                     }
                 }
 
@@ -635,6 +643,7 @@ namespace MchoseBatteryTray
             _smoothingMenuItem.Checked = _dischargeSmoothingEnabled;
             _smoothedDischargePercent = null;
             _pendingLowerRawPercent = null;
+            _pendingHigherRawPercent = null;
             SaveSettings();
             TriggerRefresh();
         }

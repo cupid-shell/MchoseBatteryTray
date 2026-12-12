@@ -56,7 +56,7 @@ namespace MchoseBatteryTray
 
         public DashboardForm(string appVersion, Action onRefreshRequested, Action onMarkChargedRequested)
         {
-            _appVersion = string.IsNullOrEmpty(appVersion) ? "1.0.3" : appVersion;
+            _appVersion = string.IsNullOrEmpty(appVersion) ? "1.0.4" : appVersion;
             _onRefreshRequested = onRefreshRequested;
             _onMarkChargedRequested = onMarkChargedRequested;
 

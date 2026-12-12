@@ -377,7 +377,9 @@ namespace MchoseBatteryTray
                 if (bytesRead <= 2) continue;
 
                 int offset = (inBuf[0] == FrameHeaderResponse) ? 0 : (inBuf[1] == FrameHeaderResponse ? 1 : -1);
-                if (offset >= 0 && offset + 1 < bytesRead && inBuf[offset + 1] == expectedCmd)
+                if (offset >= 0 && offset + 3 < bytesRead &&
+                    inBuf[offset + 1] == expectedCmd &&
+                    (expectedCmd != CmdBatteryStatus || (inBuf[offset + 2] == 0xA5 && inBuf[offset + 3] == 0x0B)))
                 {
                     byte[] pkt = new byte[64];
                     Array.Copy(inBuf, offset, pkt, 0, Math.Min(64, bytesRead - offset));
